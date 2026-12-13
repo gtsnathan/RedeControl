@@ -21,11 +21,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Instalar Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Preparar Android SDK (já vem no runner)
+        run: |
+          echo "SDK em: $ANDROID_SDK_ROOT"
+          echo "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
 
-      - name: Baixar plataforma e build-tools
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+      - name: Aceitar licenças e instalar pacotes
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 
       - name: Preparar Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
