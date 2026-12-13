@@ -4,10 +4,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileReader
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -68,7 +71,10 @@ class NetworkScanner {
             }
         }
         jobs.awaitAll()
-        enrichWithArp(found)
+
+        // ARP ativo: provoca a resolução do MAC e relê a tabela algumas vezes.
+        resolveMacsActively(found)
+
         found.sortedBy { it.ip.substringAfterLast(".").toIntOrNull() ?: 0 }
     }
 
@@ -88,9 +94,33 @@ class NetworkScanner {
     }
 
     /**
-     * Preenche o MAC lendo a tabela ARP do kernel (/proc/net/arp).
-     * No Android 10+ isso pode vir restrito — por isso é "best effort".
+     * ARP ativo (sem root): manda um datagrama UDP para cada host que ainda está
+     * sem MAC, o que obriga o Android a resolver o endereço L2 e gravá-lo na
+     * tabela de vizinhos. Em seguida relê /proc/net/arp. Repete até 3 vezes.
+     * (MAC via ARP cru exigiria root; este é o caminho possível no Android 10+.)
      */
+    private suspend fun resolveMacsActively(devices: List<Device>) {
+        repeat(3) {
+            val missing = devices.filter { it.mac.isBlank() }
+            if (missing.isEmpty()) return
+            missing.forEach { udpKnock(it.ip) }
+            delay(350)
+            enrichWithArp(devices)
+        }
+    }
+
+    /** "Cutuca" o host com um UDP numa porta alta pra forçar a resolução ARP. */
+    private fun udpKnock(ip: String) {
+        runCatching {
+            DatagramSocket().use { s ->
+                s.soTimeout = 150
+                val data = ByteArray(1)
+                s.send(DatagramPacket(data, data.size, InetAddress.getByName(ip), 33333))
+            }
+        }
+    }
+
+    /** Lê o MAC de cada IP na tabela ARP do kernel (/proc/net/arp). Best effort. */
     private fun enrichWithArp(devices: List<Device>) {
         runCatching {
             BufferedReader(FileReader(File("/proc/net/arp"))).useLines { lines ->
@@ -100,7 +130,7 @@ class NetworkScanner {
                         val ip = p[0]
                         val mac = p[3]
                         if (mac != "00:00:00:00:00:00") {
-                            devices.find { it.ip == ip }?.let {
+                            devices.find { it.ip == ip && it.mac.isBlank() }?.let {
                                 it.mac = mac
                                 it.vendor = OuiLookup.vendorFor(mac)
                             }
